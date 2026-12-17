@@ -321,7 +321,11 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
         </button>
       </form>
       <p className="login-footer">
-        Design &amp; Developed By <span>swapniltech.com</span>
+        Design &amp; Developed By
+        <br />
+        <a href="https://www.swapniltech.com" target="_blank" rel="noopener noreferrer">
+          swapniltech.com
+        </a>
       </p>
     </div>
   )

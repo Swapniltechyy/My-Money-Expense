@@ -1,16 +1,22 @@
--- My Money schema for Neon (public tables).
--- Neon Auth tables live in neon_auth. This file creates the app tables in public.
+-- My Money relational PostgreSQL schema for Neon (public schema).
 
 -- ── Authentication ──────────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS users (
   id text PRIMARY KEY,
   name text NOT NULL UNIQUE,
+  email text NOT NULL UNIQUE,
   password_hash text NOT NULL,
   salt text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Ensure email column and unique index exist if migrating from an older schema
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email text;
+CREATE UNIQUE INDEX IF NOT EXISTS users_email_key ON users (email);
+CREATE INDEX IF NOT EXISTS users_name_lower_idx ON users (LOWER(name));
+CREATE INDEX IF NOT EXISTS users_email_lower_idx ON users (LOWER(email));
 
 CREATE TABLE IF NOT EXISTS sessions (
   id text PRIMARY KEY,
@@ -22,6 +28,17 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS sessions_user_id_idx ON sessions (user_id);
 CREATE INDEX IF NOT EXISTS sessions_token_idx ON sessions (token);
+
+CREATE TABLE IF NOT EXISTS otps (
+  id text PRIMARY KEY,
+  email text NOT NULL,
+  code text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  used boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS otps_email_idx ON otps (email);
 
 -- ── Application Data ────────────────────────────────────────────────────────
 

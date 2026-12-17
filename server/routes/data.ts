@@ -1,26 +1,23 @@
 import { Router } from 'express'
-import { PrismaPg } from '@prisma/adapter-pg'
-import { PrismaClient } from '@prisma/client'
+import { query, withTransaction } from '../db.js'
 import { requireAuth, type AuthRequest } from '../middleware/auth.js'
 
 const router = Router()
 
-let prisma: PrismaClient
-
-function getPrisma() {
-  if (!prisma) {
-    const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL! })
-    prisma = new PrismaClient({ adapter })
-  }
-  return prisma
-}
-
-function toDateString(d: any): string {
+function toDateString(d: unknown): string {
   if (!d) return ''
   if (d instanceof Date) {
     return d.toISOString().split('T')[0]
   }
   return String(d).split('T')[0]
+}
+
+function toIsoString(d: unknown): string {
+  if (!d) return new Date().toISOString()
+  if (d instanceof Date) {
+    return d.toISOString()
+  }
+  return new Date(String(d)).toISOString()
 }
 
 /**
@@ -32,71 +29,112 @@ router.get('/', requireAuth, async (req, res) => {
   try {
     const userId = (req as AuthRequest).userId!
 
-    const [items, purchases, periods, settings, customCategories, additionalNotes] =
+    const [itemsRes, purchasesRes, periodsRes, settingsRes, categoriesRes, notesRes] =
       await Promise.all([
-        getPrisma().expenseItem.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } }),
-        getPrisma().purchase.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } }),
-        getPrisma().budgetPeriod.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } }),
-        getPrisma().appSettings.findUnique({ where: { userId } }),
-        getPrisma().customCategory.findMany({ where: { userId } }),
-        getPrisma().additionalNote.findMany({ where: { userId }, orderBy: { createdAt: 'desc' } }),
+        query(
+          `SELECT id, name, normalized_name, category, created_at
+           FROM expense_items
+           WHERE user_id = $1
+           ORDER BY created_at ASC`,
+          [userId],
+        ),
+        query(
+          `SELECT id, item_id, amount, date, time, notes, quantity, created_at
+           FROM purchases
+           WHERE user_id = $1
+           ORDER BY created_at ASC`,
+          [userId],
+        ),
+        query(
+          `SELECT id, amount, amount_history, extra_funds, carry_over_applied, start_date, end_date, created_at
+           FROM budget_periods
+           WHERE user_id = $1
+           ORDER BY created_at ASC`,
+          [userId],
+        ),
+        query(
+          `SELECT theme, carry_over_unused, notify_budget_warnings, notify_daily_reminders, current_period_id, hidden_category_ids
+           FROM app_settings
+           WHERE user_id = $1
+           LIMIT 1`,
+          [userId],
+        ),
+        query(
+          `SELECT id, name, normalized_name, color
+           FROM custom_categories
+           WHERE user_id = $1`,
+          [userId],
+        ),
+        query(
+          `SELECT id, person_name, amount, notes, created_at
+           FROM additional_notes
+           WHERE user_id = $1
+           ORDER BY created_at DESC`,
+          [userId],
+        ),
       ])
 
-    // Convert DB rows to frontend AppData shape
+    const items = itemsRes.rows
+    const purchases = purchasesRes.rows
+    const periods = periodsRes.rows
+    const settings = settingsRes.rows[0]
+    const customCategories = categoriesRes.rows
+    const additionalNotes = notesRes.rows
+
     const appData = {
       version: 1,
       items: items.map((i) => ({
         id: i.id,
         name: i.name,
-        normalizedName: i.normalizedName,
+        normalizedName: i.normalized_name,
         category: i.category,
-        createdAt: i.createdAt.toISOString(),
+        createdAt: toIsoString(i.created_at),
       })),
       purchases: purchases.map((p) => ({
         id: p.id,
-        itemId: p.itemId,
+        itemId: p.item_id,
         amount: Number(p.amount),
         date: toDateString(p.date),
         time: p.time || '',
         notes: p.notes || '',
-        quantity: p.quantity !== null ? Number(p.quantity) : null,
-        createdAt: p.createdAt.toISOString(),
+        quantity: p.quantity !== null && p.quantity !== undefined ? Number(p.quantity) : null,
+        createdAt: toIsoString(p.created_at),
       })),
       periods: periods.map((p) => ({
         id: p.id,
         amount: Number(p.amount),
-        amountHistory: Array.isArray(p.amountHistory) ? (p.amountHistory as number[]) : [],
-        extraFunds: p.extraFunds,
-        carryOverApplied: Number(p.carryOverApplied),
-        startDate: toDateString(p.startDate),
-        endDate: toDateString(p.endDate),
-        createdAt: p.createdAt.toISOString(),
+        amountHistory: Array.isArray(p.amount_history) ? (p.amount_history as number[]) : [],
+        extraFunds: Boolean(p.extra_funds),
+        carryOverApplied: Number(p.carry_over_applied),
+        startDate: toDateString(p.start_date),
+        endDate: toDateString(p.end_date),
+        createdAt: toIsoString(p.created_at),
       })),
       currentPeriodId:
-        settings?.currentPeriodId ?? (periods.length > 0 ? periods[periods.length - 1].id : ''),
+        settings?.current_period_id ?? (periods.length > 0 ? periods[periods.length - 1].id : ''),
       settings: {
         theme: (settings?.theme as 'light' | 'dark' | 'system') ?? 'system',
         currencyCode: 'INR',
         currencySymbol: '₹',
-        carryOverUnused: settings?.carryOverUnused ?? false,
-        notifyBudgetWarnings: settings?.notifyBudgetWarnings ?? true,
-        notifyDailyReminders: settings?.notifyDailyReminders ?? false,
+        carryOverUnused: settings?.carry_over_unused ?? false,
+        notifyBudgetWarnings: settings?.notify_budget_warnings ?? true,
+        notifyDailyReminders: settings?.notify_daily_reminders ?? false,
       },
       customCategories: customCategories.map((c) => ({
         id: c.id,
         name: c.name,
-        normalizedName: c.normalizedName,
+        normalizedName: c.normalized_name,
         color: c.color,
       })),
-      hiddenCategoryIds: Array.isArray(settings?.hiddenCategoryIds)
-        ? (settings.hiddenCategoryIds as string[])
+      hiddenCategoryIds: Array.isArray(settings?.hidden_category_ids)
+        ? (settings.hidden_category_ids as string[])
         : [],
       additionalNotes: additionalNotes.map((n) => ({
         id: n.id,
-        personName: n.personName,
+        personName: n.person_name,
         amount: Number(n.amount),
         notes: n.notes || '',
-        createdAt: n.createdAt.toISOString(),
+        createdAt: toIsoString(n.created_at),
       })),
     }
 
@@ -110,7 +148,7 @@ router.get('/', requireAuth, async (req, res) => {
 /**
  * PUT /api/data
  * Full-sync: saves the entire AppData snapshot to the database.
- * Uses a transaction to replace all user data atomically.
+ * Uses a SQL transaction to replace all user data atomically.
  */
 router.put('/', requireAuth, async (req, res) => {
   try {
@@ -122,71 +160,85 @@ router.put('/', requireAuth, async (req, res) => {
       return
     }
 
-    const db = getPrisma()
+    await withTransaction(async (client) => {
+      // 1. Delete all existing user data (respecting foreign key order)
+      await client.query('DELETE FROM purchases WHERE user_id = $1', [userId])
+      await client.query('DELETE FROM additional_notes WHERE user_id = $1', [userId])
+      await client.query('DELETE FROM custom_categories WHERE user_id = $1', [userId])
+      await client.query('DELETE FROM expense_items WHERE user_id = $1', [userId])
+      await client.query('DELETE FROM budget_periods WHERE user_id = $1', [userId])
 
-    await db.$transaction(async (tx) => {
-      // 1. Delete all existing user data
-      await Promise.all([
-        tx.purchase.deleteMany({ where: { userId } }),
-        tx.additionalNote.deleteMany({ where: { userId } }),
-        tx.customCategory.deleteMany({ where: { userId } }),
-      ])
-      // Delete items and periods
-      await tx.expenseItem.deleteMany({ where: { userId } })
-      await tx.budgetPeriod.deleteMany({ where: { userId } })
-
-      // 2. Upsert settings
-      await tx.appSettings.upsert({
-        where: { userId },
-        update: {
-          theme: body.settings?.theme ?? 'system',
-          carryOverUnused: body.settings?.carryOverUnused ?? false,
-          notifyBudgetWarnings: body.settings?.notifyBudgetWarnings ?? true,
-          notifyDailyReminders: body.settings?.notifyDailyReminders ?? false,
-          currentPeriodId: body.currentPeriodId ?? null,
-          hiddenCategoryIds: body.hiddenCategoryIds ?? [],
-        },
-        create: {
+      // 2. Upsert app settings
+      await client.query(
+        `INSERT INTO app_settings (
+           user_id, theme, carry_over_unused, notify_budget_warnings,
+           notify_daily_reminders, current_period_id, hidden_category_ids, updated_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW())
+         ON CONFLICT (user_id) DO UPDATE SET
+           theme = EXCLUDED.theme,
+           carry_over_unused = EXCLUDED.carry_over_unused,
+           notify_budget_warnings = EXCLUDED.notify_budget_warnings,
+           notify_daily_reminders = EXCLUDED.notify_daily_reminders,
+           current_period_id = EXCLUDED.current_period_id,
+           hidden_category_ids = EXCLUDED.hidden_category_ids,
+           updated_at = NOW()`,
+        [
           userId,
-          theme: body.settings?.theme ?? 'system',
-          carryOverUnused: body.settings?.carryOverUnused ?? false,
-          notifyBudgetWarnings: body.settings?.notifyBudgetWarnings ?? true,
-          notifyDailyReminders: body.settings?.notifyDailyReminders ?? false,
-          currentPeriodId: body.currentPeriodId ?? null,
-          hiddenCategoryIds: body.hiddenCategoryIds ?? [],
-        },
-      })
+          body.settings?.theme ?? 'system',
+          Boolean(body.settings?.carryOverUnused ?? false),
+          Boolean(body.settings?.notifyBudgetWarnings ?? true),
+          Boolean(body.settings?.notifyDailyReminders ?? false),
+          body.currentPeriodId ?? null,
+          JSON.stringify(Array.isArray(body.hiddenCategoryIds) ? body.hiddenCategoryIds : []),
+        ],
+      )
 
       // 3. Insert budget periods
-      if (Array.isArray(body.periods) && body.periods.length > 0) {
-        await tx.budgetPeriod.createMany({
-          data: body.periods.map((p: any) => ({
-            id: p.id,
-            userId,
-            amount: p.amount,
-            amountHistory: p.amountHistory ?? [],
-            extraFunds: Boolean(p.extraFunds),
-            carryOverApplied: p.carryOverApplied ?? 0,
-            startDate: new Date(p.startDate),
-            endDate: new Date(p.endDate),
-            createdAt: p.createdAt ? new Date(p.createdAt) : new Date(),
-          })),
-        })
+      const periods = Array.isArray(body.periods) ? body.periods : []
+      if (periods.length > 0) {
+        await client.query(
+          `INSERT INTO budget_periods (
+             id, user_id, amount, amount_history, extra_funds,
+             carry_over_applied, start_date, end_date, created_at
+           )
+           SELECT * FROM UNNEST(
+             $1::text[], $2::text[], $3::numeric[], $4::jsonb[], $5::boolean[],
+             $6::numeric[], $7::date[], $8::date[], $9::timestamptz[]
+           )`,
+          [
+            periods.map((p: any) => p.id),
+            periods.map(() => userId),
+            periods.map((p: any) => p.amount ?? 0),
+            periods.map((p: any) => JSON.stringify(p.amountHistory ?? [])),
+            periods.map((p: any) => Boolean(p.extraFunds)),
+            periods.map((p: any) => p.carryOverApplied ?? 0),
+            periods.map((p: any) => toDateString(p.startDate)),
+            periods.map((p: any) => toDateString(p.endDate)),
+            periods.map((p: any) => (p.createdAt ? new Date(p.createdAt) : new Date())),
+          ],
+        )
       }
 
       // 4. Insert expense items
       const validItems = Array.isArray(body.items) ? body.items : []
       if (validItems.length > 0) {
-        await tx.expenseItem.createMany({
-          data: validItems.map((i: any) => ({
-            id: i.id,
-            userId,
-            name: i.name,
-            normalizedName: i.normalizedName,
-            category: i.category,
-            createdAt: i.createdAt ? new Date(i.createdAt) : new Date(),
-          })),
-        })
+        await client.query(
+          `INSERT INTO expense_items (
+             id, user_id, name, normalized_name, category, created_at
+           )
+           SELECT * FROM UNNEST(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[]
+           )`,
+          [
+            validItems.map((i: any) => i.id),
+            validItems.map(() => userId),
+            validItems.map((i: any) => i.name),
+            validItems.map((i: any) => i.normalizedName),
+            validItems.map((i: any) => i.category),
+            validItems.map((i: any) => (i.createdAt ? new Date(i.createdAt) : new Date())),
+          ],
+        )
       }
 
       // 5. Insert purchases (only for items that exist)
@@ -196,46 +248,67 @@ router.put('/', requireAuth, async (req, res) => {
       )
 
       if (validPurchases.length > 0) {
-        await tx.purchase.createMany({
-          data: validPurchases.map((p: any) => ({
-            id: p.id,
-            userId,
-            itemId: p.itemId,
-            amount: p.amount,
-            date: new Date(p.date),
-            time: p.time ?? '',
-            notes: p.notes ?? '',
-            quantity: p.quantity ?? null,
-            createdAt: p.createdAt ? new Date(p.createdAt) : new Date(),
-          })),
-        })
+        await client.query(
+          `INSERT INTO purchases (
+             id, user_id, item_id, amount, date, time, notes, quantity, created_at
+           )
+           SELECT * FROM UNNEST(
+             $1::text[], $2::text[], $3::text[], $4::numeric[], $5::date[],
+             $6::text[], $7::text[], $8::numeric[], $9::timestamptz[]
+           )`,
+          [
+            validPurchases.map((p: any) => p.id),
+            validPurchases.map(() => userId),
+            validPurchases.map((p: any) => p.itemId),
+            validPurchases.map((p: any) => p.amount),
+            validPurchases.map((p: any) => toDateString(p.date)),
+            validPurchases.map((p: any) => p.time ?? ''),
+            validPurchases.map((p: any) => p.notes ?? ''),
+            validPurchases.map((p: any) => p.quantity ?? null),
+            validPurchases.map((p: any) => (p.createdAt ? new Date(p.createdAt) : new Date())),
+          ],
+        )
       }
 
       // 6. Insert custom categories
-      if (Array.isArray(body.customCategories) && body.customCategories.length > 0) {
-        await tx.customCategory.createMany({
-          data: body.customCategories.map((c: any) => ({
-            id: c.id,
-            userId,
-            name: c.name,
-            normalizedName: c.normalizedName,
-            color: c.color,
-          })),
-        })
+      const customCategories = Array.isArray(body.customCategories) ? body.customCategories : []
+      if (customCategories.length > 0) {
+        await client.query(
+          `INSERT INTO custom_categories (
+             id, user_id, name, normalized_name, color
+           )
+           SELECT * FROM UNNEST(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[]
+           )`,
+          [
+            customCategories.map((c: any) => c.id),
+            customCategories.map(() => userId),
+            customCategories.map((c: any) => c.name),
+            customCategories.map((c: any) => c.normalizedName),
+            customCategories.map((c: any) => c.color),
+          ],
+        )
       }
 
       // 7. Insert additional notes
-      if (Array.isArray(body.additionalNotes) && body.additionalNotes.length > 0) {
-        await tx.additionalNote.createMany({
-          data: body.additionalNotes.map((n: any) => ({
-            id: n.id,
-            userId,
-            personName: n.personName,
-            amount: n.amount,
-            notes: n.notes ?? '',
-            createdAt: n.createdAt ? new Date(n.createdAt) : new Date(),
-          })),
-        })
+      const additionalNotes = Array.isArray(body.additionalNotes) ? body.additionalNotes : []
+      if (additionalNotes.length > 0) {
+        await client.query(
+          `INSERT INTO additional_notes (
+             id, user_id, person_name, amount, notes, created_at
+           )
+           SELECT * FROM UNNEST(
+             $1::text[], $2::text[], $3::text[], $4::numeric[], $5::text[], $6::timestamptz[]
+           )`,
+          [
+            additionalNotes.map((n: any) => n.id),
+            additionalNotes.map(() => userId),
+            additionalNotes.map((n: any) => n.personName),
+            additionalNotes.map((n: any) => n.amount),
+            additionalNotes.map((n: any) => n.notes ?? ''),
+            additionalNotes.map((n: any) => (n.createdAt ? new Date(n.createdAt) : new Date())),
+          ],
+        )
       }
     })
 

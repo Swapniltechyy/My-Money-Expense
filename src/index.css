@@ -78,9 +78,11 @@ h1, h2, h3, p { margin: 0; }
   font-size: 13px;
   color: var(--muted);
 }
-.login-footer span {
+.login-footer span,
+.login-footer a {
   color: rgb(181, 163, 255);
   font-weight: 700;
+  text-decoration: none;
 }
 .login-hero {
   background: var(--primary);

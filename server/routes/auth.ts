@@ -1,24 +1,22 @@
+import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
-import { PrismaPg } from '@prisma/adapter-pg'
-import { PrismaClient } from '@prisma/client'
+import { query, withTransaction } from '../db.js'
 import { signToken, requireAuth, type AuthRequest } from '../middleware/auth.js'
 import { generateOtp, sendOtpEmail } from '../lib/mailer.js'
 
 const router = Router()
 
-let prisma: PrismaClient
-
-function getPrisma() {
-  if (!prisma) {
-    const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL! })
-    prisma = new PrismaClient({ adapter })
-  }
-  return prisma
-}
-
 const SALT_ROUNDS = 10
 const OTP_EXPIRY_MINUTES = 10
+
+interface UserRow {
+  id: string
+  name: string
+  email: string
+  password_hash: string
+  created_at: Date | string
+}
 
 /**
  * POST /api/auth/register
@@ -50,18 +48,20 @@ router.post('/register', async (req, res) => {
     const trimmedName = name.trim()
 
     // Check if user already exists (case-insensitive)
-    const existingName = await getPrisma().user.findFirst({
-      where: { name: { equals: trimmedName, mode: 'insensitive' } },
-    })
-    if (existingName) {
+    const existingName = await query<{ id: string }>(
+      'SELECT id FROM users WHERE LOWER(name) = LOWER($1) LIMIT 1',
+      [trimmedName],
+    )
+    if (existingName.rows.length > 0) {
       res.status(409).json({ error: 'That name is already registered. Sign in instead.' })
       return
     }
 
-    const existingEmail = await getPrisma().user.findFirst({
-      where: { email: { equals: trimmedEmail, mode: 'insensitive' } },
-    })
-    if (existingEmail) {
+    const existingEmail = await query<{ id: string }>(
+      'SELECT id FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1',
+      [trimmedEmail],
+    )
+    if (existingEmail.rows.length > 0) {
       res.status(409).json({ error: 'That email is already registered. Sign in instead.' })
       return
     }
@@ -69,19 +69,23 @@ router.post('/register', async (req, res) => {
     // Hash password with bcrypt
     const salt = await bcrypt.genSalt(SALT_ROUNDS)
     const passwordHash = await bcrypt.hash(password, salt)
+    const userId = randomUUID()
 
-    const user = await getPrisma().user.create({
-      data: {
-        name: trimmedName,
-        email: trimmedEmail,
-        passwordHash,
-        salt,
-      },
-    })
+    const user = await withTransaction(async (client) => {
+      const inserted = await client.query<{ id: string; name: string }>(
+        `INSERT INTO users (id, name, email, password_hash, salt)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, name`,
+        [userId, trimmedName, trimmedEmail, passwordHash, salt],
+      )
 
-    // Create default app settings for the new user
-    await getPrisma().appSettings.create({
-      data: { userId: user.id },
+      // Create default app settings for the new user
+      await client.query(
+        'INSERT INTO app_settings (user_id) VALUES ($1)',
+        [userId],
+      )
+
+      return inserted.rows[0]
     })
 
     const token = signToken(user.id)
@@ -117,16 +121,18 @@ router.post('/login', async (req, res) => {
     const trimmedName = name.trim()
 
     // Find user (case-insensitive)
-    const user = await getPrisma().user.findFirst({
-      where: { name: { equals: trimmedName, mode: 'insensitive' } },
-    })
+    const result = await query<Pick<UserRow, 'id' | 'name' | 'password_hash'>>(
+      'SELECT id, name, password_hash FROM users WHERE LOWER(name) = LOWER($1) LIMIT 1',
+      [trimmedName],
+    )
+    const user = result.rows[0]
     if (!user) {
       res.status(401).json({ error: 'Name or password is incorrect.' })
       return
     }
 
     // Verify password
-    const valid = await bcrypt.compare(password, user.passwordHash)
+    const valid = await bcrypt.compare(password, user.password_hash)
     if (!valid) {
       res.status(401).json({ error: 'Name or password is incorrect.' })
       return
@@ -152,15 +158,22 @@ router.post('/login', async (req, res) => {
 router.get('/me', requireAuth, async (req, res) => {
   try {
     const authReq = req as AuthRequest
-    const user = await getPrisma().user.findUnique({
-      where: { id: authReq.userId },
-      select: { id: true, name: true, createdAt: true },
-    })
+    const result = await query<Pick<UserRow, 'id' | 'name' | 'created_at'>>(
+      'SELECT id, name, created_at FROM users WHERE id = $1 LIMIT 1',
+      [authReq.userId],
+    )
+    const user = result.rows[0]
     if (!user) {
       res.status(404).json({ error: 'User not found.' })
       return
     }
-    res.json({ user })
+    res.json({
+      user: {
+        id: user.id,
+        name: user.name,
+        createdAt: user.created_at,
+      },
+    })
   } catch (err) {
     console.error('Me error:', err)
     res.status(500).json({ error: 'Could not fetch user.' })
@@ -186,32 +199,30 @@ router.post('/forgot-password', async (req, res) => {
     const trimmedEmail = email.trim().toLowerCase()
 
     // Check if user exists
-    const user = await getPrisma().user.findFirst({
-      where: { email: { equals: trimmedEmail, mode: 'insensitive' } },
-    })
-    if (!user) {
+    const userResult = await query<{ id: string }>(
+      'SELECT id FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1',
+      [trimmedEmail],
+    )
+    if (userResult.rows.length === 0) {
       // Don't reveal whether email exists — still return success
       res.json({ message: 'If an account exists with that email, an OTP has been sent.' })
       return
     }
 
     // Invalidate any existing unused OTPs for this email
-    await getPrisma().otp.updateMany({
-      where: { email: trimmedEmail, used: false },
-      data: { used: true },
-    })
+    await query(
+      'UPDATE otps SET used = true WHERE email = $1 AND used = false',
+      [trimmedEmail],
+    )
 
     // Generate and store new OTP
     const code = generateOtp()
     const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000)
 
-    await getPrisma().otp.create({
-      data: {
-        email: trimmedEmail,
-        code,
-        expiresAt,
-      },
-    })
+    await query(
+      'INSERT INTO otps (id, email, code, expires_at) VALUES ($1, $2, $3, $4)',
+      [randomUUID(), trimmedEmail, code, expiresAt],
+    )
 
     // Send OTP via email
     await sendOtpEmail(trimmedEmail, code)
@@ -240,17 +251,15 @@ router.post('/verify-otp', async (req, res) => {
     const trimmedEmail = email.trim().toLowerCase()
     const trimmedCode = code.trim()
 
-    const otp = await getPrisma().otp.findFirst({
-      where: {
-        email: trimmedEmail,
-        code: trimmedCode,
-        used: false,
-        expiresAt: { gt: new Date() },
-      },
-      orderBy: { createdAt: 'desc' },
-    })
+    const otpResult = await query<{ id: string }>(
+      `SELECT id FROM otps
+       WHERE email = $1 AND code = $2 AND used = false AND expires_at > NOW()
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [trimmedEmail, trimmedCode],
+    )
 
-    if (!otp) {
+    if (otpResult.rows.length === 0) {
       res.status(400).json({ error: 'Invalid or expired OTP. Please request a new one.' })
       return
     }
@@ -284,15 +293,14 @@ router.post('/reset-password', async (req, res) => {
     const trimmedCode = code.trim()
 
     // Re-verify OTP
-    const otp = await getPrisma().otp.findFirst({
-      where: {
-        email: trimmedEmail,
-        code: trimmedCode,
-        used: false,
-        expiresAt: { gt: new Date() },
-      },
-      orderBy: { createdAt: 'desc' },
-    })
+    const otpResult = await query<{ id: string }>(
+      `SELECT id FROM otps
+       WHERE email = $1 AND code = $2 AND used = false AND expires_at > NOW()
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [trimmedEmail, trimmedCode],
+    )
+    const otp = otpResult.rows[0]
 
     if (!otp) {
       res.status(400).json({ error: 'Invalid or expired OTP. Please request a new one.' })
@@ -300,9 +308,11 @@ router.post('/reset-password', async (req, res) => {
     }
 
     // Find the user
-    const user = await getPrisma().user.findFirst({
-      where: { email: { equals: trimmedEmail, mode: 'insensitive' } },
-    })
+    const userResult = await query<{ id: string }>(
+      'SELECT id FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1',
+      [trimmedEmail],
+    )
+    const user = userResult.rows[0]
     if (!user) {
       res.status(404).json({ error: 'User not found.' })
       return
@@ -312,16 +322,12 @@ router.post('/reset-password', async (req, res) => {
     const salt = await bcrypt.genSalt(SALT_ROUNDS)
     const passwordHash = await bcrypt.hash(newPassword, salt)
 
-    // Update password
-    await getPrisma().user.update({
-      where: { id: user.id },
-      data: { passwordHash, salt },
-    })
-
-    // Mark OTP as used
-    await getPrisma().otp.update({
-      where: { id: otp.id },
-      data: { used: true },
+    await withTransaction(async (client) => {
+      await client.query(
+        'UPDATE users SET password_hash = $1, salt = $2, updated_at = NOW() WHERE id = $3',
+        [passwordHash, salt, user.id],
+      )
+      await client.query('UPDATE otps SET used = true WHERE id = $1', [otp.id])
     })
 
     res.json({ message: 'Password has been reset. You can now sign in.' })

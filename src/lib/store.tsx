@@ -21,7 +21,7 @@ import type {
 } from '../types'
 import { isBuiltinCategory, prepareCustomCategory } from './categories'
 import { dashboardMetrics, remainingMoney, sumAmounts, purchasesInPeriod } from './calc'
-import { nowTime, todayISO } from './dates'
+import { fromTodayBounds, nowTime, todayISO } from './dates'
 import { createId } from './id'
 import { displayName, findMatchingItems, normalizeName } from './normalize'
 import { createInitialData, createPeriod, loadData, saveData } from './storage'
@@ -173,6 +173,26 @@ function reducer(data: AppData, action: Action): AppData {
       }
     }
     case 'updatePeriod': {
+      const hasCurrent = data.periods.some((p) => p.id === data.currentPeriodId)
+      if (!hasCurrent) {
+        const bounds = fromTodayBounds()
+        const newPeriod = createPeriod(action.patch.amount ?? 0, {
+          startDate: action.patch.startDate ?? bounds.startDate,
+          endDate: action.patch.endDate ?? bounds.endDate,
+        })
+        const merged: BudgetPeriod = {
+          ...newPeriod,
+          ...action.patch,
+          amountHistory: action.patch.amountHistory ?? newPeriod.amountHistory,
+          extraFunds: action.patch.extraFunds ?? newPeriod.extraFunds,
+        }
+        return {
+          ...data,
+          periods: [...data.periods, merged],
+          currentPeriodId: merged.id,
+        }
+      }
+
       return {
         ...data,
         periods: data.periods.map((p) => {
@@ -342,8 +362,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           await syncUserData(local)
           dispatch({ type: 'hydrate', data: local })
         } else {
-          dispatch({ type: 'hydrate', data: remote })
-          saveData(remote)
+          let normalizedRemote = remote
+          if (remote.periods.length === 0) {
+            const fallbackPeriod = createPeriod(0)
+            normalizedRemote = {
+              ...remote,
+              periods: [fallbackPeriod],
+              currentPeriodId: fallbackPeriod.id,
+            }
+          } else if (!remote.periods.some((p) => p.id === remote.currentPeriodId)) {
+            normalizedRemote = {
+              ...remote,
+              currentPeriodId: remote.periods[remote.periods.length - 1].id,
+            }
+          }
+          dispatch({ type: 'hydrate', data: normalizedRemote })
+          saveData(normalizedRemote)
         }
       }
     } catch (err) {
