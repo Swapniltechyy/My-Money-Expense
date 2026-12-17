@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AddExpense } from './components/AddExpense'
 import { ExpenseDetail } from './components/ExpenseDetail'
 import { IconClose, IconHome, IconHistory, IconPlus, IconSettings, IconChart, IconWallet, IconPeople, IconPower } from './components/Icons'
@@ -32,25 +32,9 @@ function ThemedApp() {
   const [itemMenu, setItemMenu] = useState<ExpenseItem | null>(null)
   const [confirmDeleteItem, setConfirmDeleteItem] = useState(false)
 
-  const resolvedTheme = useMemo(() => {
-    if (data.settings.theme !== 'system') return data.settings.theme
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-  }, [data.settings.theme])
-
   useEffect(() => {
-    document.documentElement.dataset.theme = resolvedTheme
-  }, [resolvedTheme])
-
-  useEffect(() => {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)')
-    const onChange = () => {
-      if (data.settings.theme === 'system') {
-        document.documentElement.dataset.theme = mq.matches ? 'dark' : 'light'
-      }
-    }
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [data.settings.theme])
+    document.documentElement.dataset.theme = 'dark'
+  }, [])
 
   const detailItem = data.items.find((i) => i.id === detailItemId) ?? null
 

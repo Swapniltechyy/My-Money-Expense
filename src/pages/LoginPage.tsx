@@ -320,6 +320,9 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
           {busy ? 'Please wait…' : submitLabel}
         </button>
       </form>
+      <p className="login-footer">
+        Design &amp; Developed By <span>swapniltech.com</span>
+      </p>
     </div>
   )
 }

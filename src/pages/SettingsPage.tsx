@@ -36,21 +36,6 @@ export function SettingsPage({ onLogout }: { onLogout: () => void }) {
       </section>
 
       <section className="card">
-        <h2>Appearance</h2>
-        <div className="choice-row">
-          {(['light', 'dark', 'system'] as const).map((theme) => (
-            <button
-              key={theme}
-              className={`choice ${data.settings.theme === theme ? 'active' : ''}`}
-              onClick={() => updateSettings({ theme })}
-            >
-              {theme[0].toUpperCase() + theme.slice(1)}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section className="card">
         <h2>Currency</h2>
         <p className="setting-line">
           <strong>Indian Rupee</strong>

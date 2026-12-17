@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { selectableCategories, resolveCategory } from '../lib/categories'
 import { formatINR } from '../lib/currency'
-import { formatTime, shortDate } from '../lib/dates'
+import { formatTime, shortDate, todayISO } from '../lib/dates'
 import { historySummaries } from '../lib/calc'
 import { useStore } from '../lib/store'
 import type { CategoryId, HistoryGroupBy, HistorySort } from '../types'
@@ -17,6 +17,8 @@ export function HistoryPage() {
   const [groupBy, setGroupBy] = useState<HistoryGroupBy>('day')
   const [sort, setSort] = useState<HistorySort>('newest')
 
+  const today = todayISO()
+  const toMin = from && from > today ? from : today
   const summaries = historySummaries(data.purchases)
   const itemMap = useMemo(() => new Map(data.items.map((i) => [i.id, i])), [data.items])
 
@@ -98,11 +100,30 @@ export function HistoryPage() {
       <div className="field-row">
         <label className="field">
           <span>From</span>
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          <input
+            type="date"
+            min={today}
+            value={from}
+            onChange={(e) => {
+              const val = e.target.value
+              if (val && val < today) return
+              setFrom(val)
+              if (val && to && to < val) setTo(val)
+            }}
+          />
         </label>
         <label className="field">
           <span>To</span>
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          <input
+            type="date"
+            min={toMin}
+            value={to}
+            onChange={(e) => {
+              const val = e.target.value
+              if (val && val < toMin) return
+              setTo(val)
+            }}
+          />
         </label>
       </div>
 
