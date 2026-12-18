@@ -1,5 +1,7 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { IconBack, IconClose } from './Icons'
+
+const FULL_PAGE_TRANSITION_MS = 220
 
 export function Sheet({
   open,
@@ -8,6 +10,7 @@ export function Sheet({
   children,
   footer,
   wide,
+  fullPage,
 }: {
   open: boolean
   title: string
@@ -15,7 +18,33 @@ export function Sheet({
   children: ReactNode
   footer?: ReactNode
   wide?: boolean
+  fullPage?: boolean
 }) {
+  const [rendered, setRendered] = useState(open)
+  const [visible, setVisible] = useState(false)
+
+  useEffect(() => {
+    if (!fullPage) {
+      setRendered(open)
+      setVisible(open)
+      return
+    }
+    if (open) {
+      setRendered(true)
+      let raf2 = 0
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setVisible(true))
+      })
+      return () => {
+        cancelAnimationFrame(raf1)
+        cancelAnimationFrame(raf2)
+      }
+    }
+    setVisible(false)
+    const timer = window.setTimeout(() => setRendered(false), FULL_PAGE_TRANSITION_MS)
+    return () => window.clearTimeout(timer)
+  }, [open, fullPage])
+
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
@@ -29,13 +58,18 @@ export function Sheet({
     }
   }, [open, onClose])
 
-  if (!open) return null
+  if (!rendered) return null
 
   return (
-    <div className="sheet-root" role="dialog" aria-modal="true" aria-label={title}>
-      <button className="sheet-backdrop" aria-label="Close" onClick={onClose} />
-      <div className={`sheet ${wide ? 'sheet-wide' : ''} ${footer ? 'sheet-with-footer' : ''}`}>
-        <div className="sheet-handle" />
+    <div
+      className={`sheet-root ${fullPage ? `sheet-root-full ${visible ? 'is-open' : 'is-closing'}` : ''}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
+      {fullPage ? null : <button className="sheet-backdrop" aria-label="Close" onClick={onClose} />}
+      <div className={`sheet ${fullPage ? 'sheet-full' : ''} ${wide ? 'sheet-wide' : ''} ${footer ? 'sheet-with-footer' : ''}`}>
+        {fullPage ? null : <div className="sheet-handle" />}
         <header className="sheet-head">
           <button className="icon-btn" onClick={onClose} aria-label="Back">
             <IconBack />

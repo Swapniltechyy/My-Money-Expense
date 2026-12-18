@@ -27,8 +27,9 @@ export function HomePage({
   onItemMenu: (item: ExpenseItem) => void
 }) {
   const { metrics, ready, data } = useStore()
-  const { period, spent, remaining, daysLeft, safeDaily, status, groups } = metrics
+  const { period, spent, spentToday, remaining, daysLeft, todayRemaining, safeDaily, status, groups } = metrics
   const remainingTone = remaining < 0 ? 'spend' : 'remain'
+  const todayTone = todayRemaining < 0 ? 'spend' : 'remain'
   const budgetReady = (period?.amount ?? 0) > 0
 
   if (!ready) {
@@ -59,9 +60,10 @@ export function HomePage({
       <section className={`money-card status-${status.level}`}>
         <div className="money-top">
           <div>
-            <p className="kicker">Monthly Money</p>
-            <p className={`money-lg${period?.extraFunds ? ' spend' : ''}`}>{formatINR(metrics.budget)}</p>
-            {period?.amountHistory?.length ? <WasHistory amounts={period.amountHistory} /> : null}
+            <p className="kicker">Remaining</p>
+            <p className={`money-lg ${budgetReady ? remainingTone : ''}`}>
+              {budgetReady ? formatINR(remaining) : '—'}
+            </p>
           </div>
           <button className="pill-btn" onClick={onBudget}>
             <IconEdit size={16} /> Edit
@@ -69,10 +71,11 @@ export function HomePage({
         </div>
         <div className="metric-grid">
           <div>
-            <p className="muted">Remaining</p>
-            <p className={`metric-value ${budgetReady ? remainingTone : ''}`}>
-              {budgetReady ? formatINR(remaining) : '—'}
+            <p className="muted">Monthly Money</p>
+            <p className={`metric-value${period?.extraFunds ? ' spend' : ''}`}>
+              {formatINR(metrics.budget)}
             </p>
+            {period?.amountHistory?.length ? <WasHistory amounts={period.amountHistory} /> : null}
           </div>
           <div>
             <p className="muted">Spent</p>
@@ -89,11 +92,28 @@ export function HomePage({
           </div>
         </div>
         <div className="safe-box">
-          <p className="muted">Safe to Spend Daily</p>
-          <p className="safe-value">
-            {budgetReady ? formatINR(safeDaily) : '—'}
-          </p>
-          <p className={`status-label ${status.level}`}>{status.label}</p>
+          <div className="safe-col-left">
+            <p className="muted">Remaining Today</p>
+            <p className={`safe-value ${budgetReady ? todayTone : ''}`}>
+              {budgetReady ? formatINR(todayRemaining) : '—'}
+            </p>
+            <p className={`safe-sub ${budgetReady && todayRemaining < 0 ? 'spend' : ''}`}>
+              {budgetReady
+                ? todayRemaining < 0
+                  ? `Over by ${formatINR(Math.abs(todayRemaining))}`
+                  : spentToday > 0
+                    ? `Spent ${formatINR(spentToday)} today`
+                    : 'No spend today'
+                : 'Set budget to track'}
+            </p>
+          </div>
+          <div className="safe-col-right">
+            <p className="muted">Safe to Spend Daily</p>
+            <p className="safe-value">
+              {budgetReady ? formatINR(safeDaily) : '—'}
+            </p>
+            <p className={`status-label ${status.level}`}>{status.label}</p>
+          </div>
         </div>
         {budgetReady && period ? (
           <p className="period-caption">
@@ -106,7 +126,11 @@ export function HomePage({
         <div className={`banner ${status.level}`}>{status.label}</div>
       ) : null}
       {data.settings.notifyDailyReminders && metrics.budget > 0 ? (
-        <div className="banner info">Safe to spend {formatINR(safeDaily)} today.</div>
+        <div className="banner info">
+          {todayRemaining > 0
+            ? `Safe to spend ${formatINR(todayRemaining)} more today.`
+            : `Today's limit reached — ${formatINR(safeDaily)}/day from tomorrow.`}
+        </div>
       ) : null}
 
       <HomeQuickAdd onAddNew={onAdd} />

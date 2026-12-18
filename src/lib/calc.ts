@@ -163,17 +163,30 @@ export function dashboardMetrics(data: AppData) {
   const spent = sumAmounts(scoped)
   const budget = effectiveBudget(period)
   const remaining = remainingMoney(period, spent)
-  const daysLeft = period ? daysLeftInPeriod(period.endDate) : 0
-  const elapsed = period ? daysLeftInPeriod(todayISO(), period.startDate) : 1
+  const today = todayISO()
+  const daysLeft = period ? daysLeftInPeriod(period.endDate, today) : 0
+  const elapsed = period ? daysLeftInPeriod(today, period.startDate) : 1
   const daysElapsed = Math.max(1, elapsed)
+  const spentToday = sumAmounts(scoped.filter((p) => p.date === today))
+  const remainingBeforeToday = remaining + spentToday
+  const dailyBudgetToday = safeToSpendDaily(remainingBeforeToday, daysLeft)
+  const todayRemaining = dailyBudgetToday - spentToday
+  const safeDaily =
+    spentToday > dailyBudgetToday && daysLeft > 1
+      ? safeToSpendDaily(remaining, daysLeft - 1)
+      : dailyBudgetToday
+
   return {
     period,
     scoped,
     spent,
+    spentToday,
     budget,
     remaining,
     daysLeft,
-    safeDaily: safeToSpendDaily(remaining, daysLeft),
+    dailyBudgetToday,
+    todayRemaining,
+    safeDaily,
     status: budgetStatus(spent, budget),
     avgDaily: spent / daysElapsed,
     groups: groupedExpenses(data.items, data.purchases, period),

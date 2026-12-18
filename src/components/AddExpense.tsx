@@ -101,7 +101,7 @@ export function AddExpense({
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Add Expense">
+    <Sheet open={open} onClose={onClose} title="Add Expense" fullPage>
       <form className="form" onSubmit={submit}>
         <label className="field">
           <span>Expense name</span>
